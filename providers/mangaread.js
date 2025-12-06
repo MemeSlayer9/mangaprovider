@@ -169,6 +169,458 @@ async function fetchChaptersFromMangaRead(titles) {
   return { success: false, chapters: [] };
 }
 
+// Scrape latest chapters from homepage with load more support
+router.get('/latest-chapters', async (req, res) => {
+  try {
+    const loadAll = req.query.loadAll === 'true';
+    
+    let allManga = [];
+    let currentPage = 1;
+    let hasMore = true;
+
+    // If loadAll is true, fetch all pages
+    if (loadAll) {
+      while (hasMore && currentPage <= 10) { // Limit to 10 pages for safety
+        console.log(`Fetching page ${currentPage}...`);
+        
+        const pageData = await fetchPage(currentPage);
+        
+        if (pageData.manga.length === 0) {
+          hasMore = false;
+        } else {
+          allManga = allManga.concat(pageData.manga);
+          currentPage++;
+          
+          // Small delay to avoid rate limiting
+          await new Promise(resolve => setTimeout(resolve, 500));
+        }
+      }
+
+      return res.json({
+        success: true,
+        source: 'MangaRead Homepage (All Pages)',
+        url: 'https://www.mangaread.org/',
+        totalPages: currentPage - 1,
+        totalManga: allManga.length,
+        manga: allManga
+      });
+    }
+
+    // Default: fetch only first page
+    const pageData = await fetchPage(1);
+    
+    res.json({
+      success: true,
+      source: 'MangaRead Homepage',
+      url: 'https://www.mangaread.org/',
+      totalManga: pageData.manga.length,
+      manga: pageData.manga
+    });
+
+  } catch (error) {
+    console.error('MangaRead homepage scraping error:', error.message);
+    res.status(500).json({
+      success: false,
+      error: error.message,
+      message: 'Failed to scrape latest chapters from MangaRead'
+    });
+  }
+});
+
+// Helper function to fetch a specific page
+async function fetchPage(pageNum) {
+  const url = pageNum === 1 
+    ? 'https://www.mangaread.org/' 
+    : `https://www.mangaread.org/page/${pageNum}/`;
+  
+  const response = await axios.get(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.5',
+    },
+    timeout: 10000
+  });
+
+  const $ = cheerio.load(response.data);
+  const manga = [];
+
+  $('.page-item-detail').each((index, element) => {
+    const $item = $(element);
+    
+    const mangaLink = $item.find('.item-thumb a').attr('href');
+    const mangaTitle = $item.find('.post-title h3 a').text().trim();
+    
+    // Get cover image and force replace to 193x278
+    let coverImage = $item.find('.item-thumb img').attr('data-src') || 
+                     $item.find('.item-thumb img').attr('src');
+    
+    // Force replace any dimension with 193x278
+    if (coverImage) {
+      coverImage = coverImage.replace(/-110x150/g, '-193x278')
+                             .replace(/-175x238/g, '-193x278')
+                             .replace(/-350x476/g, '-193x278');
+    }
+    
+    const ratingText = $item.find('.post-total-rating .score').text().trim();
+    const rating = ratingText ? parseFloat(ratingText) : null;
+    
+    let mangaId = null;
+    if (mangaLink) {
+      try {
+        const urlPath = new URL(mangaLink).pathname;
+        const match = urlPath.match(/\/manga\/(.+?)\/?$/);
+        if (match) {
+          mangaId = match[1];
+        }
+      } catch (e) {
+        console.error('Failed to parse manga ID:', e);
+      }
+    }
+    
+    const chapters = [];
+    $item.find('.chapter-item').each((chIndex, chElement) => {
+      const $chapter = $(chElement);
+      const chapterLink = $chapter.find('.chapter a').attr('href');
+      const chapterTitle = $chapter.find('.chapter a').text().trim();
+      const releaseDate = $chapter.find('.post-on').text().trim();
+      
+      if (chapterLink && chapterTitle) {
+        let chapterId = null;
+        try {
+          const urlPath = new URL(chapterLink).pathname;
+          const match = urlPath.match(/\/manga\/(.+?\/.+?)\/?$/);
+          if (match) {
+            chapterId = match[1];
+          }
+        } catch (e) {
+          console.error('Failed to parse chapter ID:', e);
+        }
+        
+        chapters.push({
+          title: chapterTitle,
+          chapterId: chapterId,
+          url: chapterLink,
+          releaseDate: releaseDate || null
+        });
+      }
+    });
+    
+    if (mangaTitle && mangaLink) {
+      manga.push({
+        index: index + 1,
+        mangaId: mangaId,
+        title: mangaTitle,
+        url: mangaLink,
+        coverImage: coverImage,
+        rating: rating,
+        latestChapters: chapters
+      });
+    }
+  });
+
+  return { manga };
+}
+
+  
+// Helper function to fetch a specific page
+async function fetchPage(pageNum) {
+  const url = pageNum === 1 
+    ? 'https://www.mangaread.org/' 
+    : `https://www.mangaread.org/page/${pageNum}/`;
+  
+  const response = await axios.get(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.5',
+    },
+    timeout: 10000
+  });
+
+  const $ = cheerio.load(response.data);
+  const manga = [];
+
+  $('.page-item-detail').each((index, element) => {
+    const $item = $(element);
+    
+    const mangaLink = $item.find('.item-thumb a').attr('href');
+    const mangaTitle = $item.find('.post-title h3 a').text().trim();
+    
+    // Get higher resolution image from srcset
+    const coverImageSrcset = $item.find('.item-thumb img').attr('srcset');
+    let coverImage = $item.find('.item-thumb img').attr('src');
+    
+    // Parse srcset to get the highest resolution image
+    if (coverImageSrcset) {
+      const srcsetParts = coverImageSrcset.split(',').map(part => part.trim());
+      // Get the last (highest resolution) image from srcset
+      if (srcsetParts.length > 0) {
+        const highestRes = srcsetParts[srcsetParts.length - 1];
+        coverImage = highestRes.split(' ')[0];
+      }
+    }
+    
+    // Additional fallback: replace dimensions in URL
+    if (coverImage) {
+      // Replace 110x150 with 193x278
+      coverImage = coverImage.replace(/(-\d+x\d+)(\.webp|\.jpg|\.jpeg|\.png)/i, '-193x278$2');
+    }
+    
+    const ratingText = $item.find('.post-total-rating .score').text().trim();
+    const rating = ratingText ? parseFloat(ratingText) : null;
+    
+    let mangaId = null;
+    if (mangaLink) {
+      try {
+        const urlPath = new URL(mangaLink).pathname;
+        const match = urlPath.match(/\/manga\/(.+?)\/?$/);
+        if (match) {
+          mangaId = match[1];
+        }
+      } catch (e) {
+        console.error('Failed to parse manga ID:', e);
+      }
+    }
+    
+    const chapters = [];
+    $item.find('.chapter-item').each((chIndex, chElement) => {
+      const $chapter = $(chElement);
+      const chapterLink = $chapter.find('.chapter a').attr('href');
+      const chapterTitle = $chapter.find('.chapter a').text().trim();
+      const releaseDate = $chapter.find('.post-on').text().trim();
+      
+      if (chapterLink && chapterTitle) {
+        let chapterId = null;
+        try {
+          const urlPath = new URL(chapterLink).pathname;
+          const match = urlPath.match(/\/manga\/(.+?\/.+?)\/?$/);
+          if (match) {
+            chapterId = match[1];
+          }
+        } catch (e) {
+          console.error('Failed to parse chapter ID:', e);
+        }
+        
+        chapters.push({
+          title: chapterTitle,
+          chapterId: chapterId,
+          url: chapterLink,
+          releaseDate: releaseDate || null
+        });
+      }
+    });
+    
+    if (mangaTitle && mangaLink) {
+      manga.push({
+        index: index + 1,
+        mangaId: mangaId,
+        title: mangaTitle,
+        url: mangaLink,
+        coverImage: coverImage,
+        rating: rating,
+        latestChapters: chapters
+      });
+    }
+  });
+
+  return { manga };
+}
+
+ 
+// Helper function to fetch a specific page
+async function fetchPage(pageNum) {
+  const url = pageNum === 1 
+    ? 'https://www.mangaread.org/' 
+    : `https://www.mangaread.org/page/${pageNum}/`;
+  
+  const response = await axios.get(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.5',
+    },
+    timeout: 10000
+  });
+
+  const $ = cheerio.load(response.data);
+  const manga = [];
+
+  $('.page-item-detail').each((index, element) => {
+    const $item = $(element);
+    
+    const mangaLink = $item.find('.item-thumb a').attr('href');
+    const mangaTitle = $item.find('.post-title h3 a').text().trim();
+    
+    // Get higher resolution image from srcset
+    const coverImageSrcset = $item.find('.item-thumb img').attr('srcset');
+    let coverImage = $item.find('.item-thumb img').attr('src');
+    
+    // Parse srcset to get the highest resolution image (193x278 or similar)
+    if (coverImageSrcset) {
+      const srcsetParts = coverImageSrcset.split(',').map(part => part.trim());
+      // Look for medium resolution images (175w or higher)
+      const mediumRes = srcsetParts.find(part => part.includes('175x238') || part.includes('193x278'));
+      if (mediumRes) {
+        coverImage = mediumRes.split(' ')[0];
+      }
+    }
+    
+    // Fallback: try to construct 193x278 URL from the base image
+    if (coverImage && coverImage.includes('-110x150.')) {
+      coverImage = coverImage.replace('-110x150.', '-193x278.');
+    } else if (coverImage && coverImage.includes('-110x150')) {
+      coverImage = coverImage.replace('-110x150', '-193x278');
+    }
+    
+    const ratingText = $item.find('.post-total-rating .score').text().trim();
+    const rating = ratingText ? parseFloat(ratingText) : null;
+    
+    let mangaId = null;
+    if (mangaLink) {
+      try {
+        const urlPath = new URL(mangaLink).pathname;
+        const match = urlPath.match(/\/manga\/(.+?)\/?$/);
+        if (match) {
+          mangaId = match[1];
+        }
+      } catch (e) {
+        console.error('Failed to parse manga ID:', e);
+      }
+    }
+    
+    const chapters = [];
+    $item.find('.chapter-item').each((chIndex, chElement) => {
+      const $chapter = $(chElement);
+      const chapterLink = $chapter.find('.chapter a').attr('href');
+      const chapterTitle = $chapter.find('.chapter a').text().trim();
+      const releaseDate = $chapter.find('.post-on').text().trim();
+      
+      if (chapterLink && chapterTitle) {
+        let chapterId = null;
+        try {
+          const urlPath = new URL(chapterLink).pathname;
+          const match = urlPath.match(/\/manga\/(.+?\/.+?)\/?$/);
+          if (match) {
+            chapterId = match[1];
+          }
+        } catch (e) {
+          console.error('Failed to parse chapter ID:', e);
+        }
+        
+        chapters.push({
+          title: chapterTitle,
+          chapterId: chapterId,
+          url: chapterLink,
+          releaseDate: releaseDate || null
+        });
+      }
+    });
+    
+    if (mangaTitle && mangaLink) {
+      manga.push({
+        index: index + 1,
+        mangaId: mangaId,
+        title: mangaTitle,
+        url: mangaLink,
+        coverImage: coverImage,
+        rating: rating,
+        latestChapters: chapters
+      });
+    }
+  });
+
+  return { manga };
+}
+
+ 
+// Helper function to fetch a specific page
+async function fetchPage(pageNum) {
+  const url = pageNum === 1 
+    ? 'https://www.mangaread.org/' 
+    : `https://www.mangaread.org/page/${pageNum}/`;
+  
+  const response = await axios.get(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+      'Accept-Language': 'en-US,en;q=0.5',
+    },
+    timeout: 10000
+  });
+
+  const $ = cheerio.load(response.data);
+  const manga = [];
+
+  $('.page-item-detail').each((index, element) => {
+    const $item = $(element);
+    
+    const mangaLink = $item.find('.item-thumb a').attr('href');
+    const mangaTitle = $item.find('.post-title h3 a').text().trim();
+    const coverImage = $item.find('.item-thumb img').attr('src');
+    const coverImageSrcset = $item.find('.item-thumb img').attr('srcset');
+    
+    const ratingText = $item.find('.post-total-rating .score').text().trim();
+    const rating = ratingText ? parseFloat(ratingText) : null;
+    
+    let mangaId = null;
+    if (mangaLink) {
+      try {
+        const urlPath = new URL(mangaLink).pathname;
+        const match = urlPath.match(/\/manga\/(.+?)\/?$/);
+        if (match) {
+          mangaId = match[1];
+        }
+      } catch (e) {
+        console.error('Failed to parse manga ID:', e);
+      }
+    }
+    
+    const chapters = [];
+    $item.find('.chapter-item').each((chIndex, chElement) => {
+      const $chapter = $(chElement);
+      const chapterLink = $chapter.find('.chapter a').attr('href');
+      const chapterTitle = $chapter.find('.chapter a').text().trim();
+      const releaseDate = $chapter.find('.post-on').text().trim();
+      
+      if (chapterLink && chapterTitle) {
+        let chapterId = null;
+        try {
+          const urlPath = new URL(chapterLink).pathname;
+          const match = urlPath.match(/\/manga\/(.+?\/.+?)\/?$/);
+          if (match) {
+            chapterId = match[1];
+          }
+        } catch (e) {
+          console.error('Failed to parse chapter ID:', e);
+        }
+        
+        chapters.push({
+          title: chapterTitle,
+          chapterId: chapterId,
+          url: chapterLink,
+          releaseDate: releaseDate || null
+        });
+      }
+    });
+    
+    if (mangaTitle && mangaLink) {
+      manga.push({
+        index: index + 1,
+        mangaId: mangaId,
+        title: mangaTitle,
+        url: mangaLink,
+        coverImage: coverImage,
+         rating: rating,
+        latestChapters: chapters
+      });
+    }
+  });
+
+  return { manga };
+}
+
+ 
 // AniList route - Get manga info by AniList ID with chapters
 router.get('/anilist/:anilistId', async (req, res) => {
   try {
@@ -676,6 +1128,13 @@ router.get('/', (req, res) => {
     version: '1.0.0',
     baseUrl: 'https://www.mangaread.org',
     endpoints: [
+      {
+        path: '/latest-chapters',
+        method: 'GET',
+        description: 'Scrape latest manga chapters from MangaRead homepage',
+        parameters: {},
+        example: '/manga/mangaread/latest-chapters?loadAll=true'
+      },
       {
         path: '/anilist/:anilistId',
         method: 'GET',

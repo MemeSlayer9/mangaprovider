@@ -10,6 +10,7 @@ const router = express.Router();
 
 // Base URL for sailmg.com
 const BASE_URL = 'https://www.sailmg.com/content/';
+const HOMEPAGE_URL = 'https://www.sailmg.com/';
 const ANILIST_API = 'https://graphql.anilist.co';
 
 // GraphQL Queries
@@ -184,6 +185,162 @@ function generateSlugVariations(anilistData) {
 // Helper function to construct URL from chapterId
 function getChapterUrl(chapterId) {
   return `${BASE_URL}${chapterId}`;
+}
+
+// Function to scrape latest chapters from homepage
+// Function to scrape latest chapters from homepage
+async function scrapeLatestChapters() {
+  try {
+    const response = await axios.get(HOMEPAGE_URL, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Referer': 'https://www.sailmg.com/',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8'
+      }
+    });
+
+    const $ = cheerio.load(response.data);
+    const latestChapters = [];
+
+    // Helper function to convert minicover URLs to full cover URLs
+    const getFullCoverUrl = (thumbnailUrl) => {
+      if (!thumbnailUrl) return null;
+      
+      // Convert styles/minicover to full cover path
+      // From: /sites/default/files/styles/minicover/public/manga/cover/...
+      // To: /sites/default/files/manga/cover/...
+      const fullUrl = thumbnailUrl.replace(
+        /\/sites\/default\/files\/styles\/minicover\/public\//,
+        '/sites/default/files/'
+      );
+      
+      return fullUrl.startsWith('http') ? fullUrl : `https://www.sailmg.com${fullUrl}`;
+    };
+
+    // Parse the nested list structure
+    // Look for <li> elements containing manga info
+    $('li').each((i, elem) => {
+      const $li = $(elem);
+      
+      // Find the manga cover image link (parent manga)
+      const $coverLink = $li.find('> a[href*="/content/"] img').parent();
+      
+      if ($coverLink.length > 0) {
+        const $img = $coverLink.find('img');
+        const thumbnail = $img.attr('src');
+        const thumbnailUrl = getFullCoverUrl(thumbnail);
+        
+        // Get manga title from the nested structure
+        const $mangaTitle = $li.find('.tl a strong').first();
+        const mangaName = $mangaTitle.text().trim();
+        
+        // Find all chapter links in the #c-list
+        const $chapterList = $li.find('ul#c-list > li');
+        
+        $chapterList.each((j, chapterElem) => {
+          const $chapter = $(chapterElem);
+          const $chapterLink = $chapter.find('a[href*="/content/"]').first();
+          const href = $chapterLink.attr('href');
+          
+          if (href) {
+            const title = $chapterLink.text().trim();
+            const fullUrl = href.startsWith('http') ? href : `https://www.sailmg.com${href}`;
+            const chapterId = href.split('/content/')[1]?.split('?')[0] || '';
+            
+            // Get the time posted
+            const dateText = $chapter.find('.tm').text().trim();
+            
+            // Extract chapter number from title
+            const chapterNum = title.match(/chapter\s*(\d+\.?\d*)/i)?.[1] || 
+                              title.match(/ch\.?\s*(\d+\.?\d*)/i)?.[1] ||
+                              title.match(/\s(\d+\.?\d*)$/)?.[1];
+            
+            if (title && chapterId) {
+              latestChapters.push({
+                title: title,
+                chapterId: chapterId,
+                url: fullUrl,
+                mangaName: mangaName || extractMangaName(title),
+                chapterNumber: chapterNum || null,
+                thumbnail: thumbnailUrl,
+                datePosted: dateText || null,
+                href: href
+              });
+            }
+          }
+        });
+      }
+    });
+
+    // Fallback: If no chapters found with the above method, try alternative selectors
+    if (latestChapters.length === 0) {
+      console.log('Trying alternative extraction methods...');
+      
+      // Method 2: Look for any chapter links with time stamps
+      $('a[href*="/content/"]').each((i, elem) => {
+        const $link = $(elem);
+        const href = $link.attr('href');
+        const text = $link.text().trim();
+        
+        if (href && text && href.includes('/content/') && !href.includes('?page=')) {
+          const fullUrl = href.startsWith('http') ? href : `https://www.sailmg.com${href}`;
+          const chapterId = href.split('/content/')[1]?.split('?')[0] || '';
+          
+          // Look for nearby time element
+          const $parent = $link.closest('li');
+          const dateText = $parent.find('.tm, time, .date').text().trim();
+          
+          // Look for nearby thumbnail
+          const $listParent = $link.closest('ul').closest('li');
+          const thumbnail = $listParent.find('img').first().attr('src');
+          const thumbnailUrl = getFullCoverUrl(thumbnail);
+          
+          // Get manga name from strong tag in same parent
+          const mangaName = $listParent.find('.tl strong').text().trim();
+          
+          // Filter out navigation and manga title links
+          if (chapterId && text.length > 3 && /\d+/.test(text)) {
+            const chapterNum = text.match(/chapter\s*(\d+\.?\d*)/i)?.[1] || 
+                              text.match(/ch\.?\s*(\d+\.?\d*)/i)?.[1] ||
+                              text.match(/\s(\d+\.?\d*)$/)?.[1];
+            
+            latestChapters.push({
+              title: text,
+              chapterId: chapterId,
+              url: fullUrl,
+              mangaName: mangaName || extractMangaName(text),
+              chapterNumber: chapterNum || null,
+              thumbnail: thumbnailUrl,
+              datePosted: dateText || null,
+              href: href
+            });
+          }
+        }
+      });
+    }
+
+    // Remove duplicates based on chapterId
+    const uniqueChapters = Array.from(
+      new Map(latestChapters.map(item => [item.chapterId, item])).values()
+    );
+
+    return uniqueChapters;
+  } catch (error) {
+    throw new Error(`Failed to scrape latest chapters: ${error.message}`);
+  }
+}
+
+// Helper function to extract manga name from chapter title
+function extractMangaName(title) {
+  // Remove chapter numbers and common patterns
+  let mangaName = title
+    .replace(/chapter\s*\d+\.?\d*/gi, '')
+    .replace(/ch\.?\s*\d+\.?\d*/gi, '')
+    .replace(/\s*-\s*\d+\.?\d*\s*$/, '')
+    .replace(/\s*\d+\.?\d*\s*$/, '')
+    .trim();
+  
+  return mangaName || title;
 }
 
 // Function to scrape chapters from a SINGLE page only
@@ -433,12 +590,13 @@ router.get('/', (req, res) => {
   res.json({
     provider: 'SailMG',
     version: '1.0.0',
-    features: ['anilist-integration', 'pagination', 'batch-download'],
+    features: ['anilist-integration', 'pagination', 'batch-download', 'latest-chapters'],
     endpoints: {
       'GET /chapters': '📚 Get chapter list with manual pagination',
       'GET /download': '🔥 Download chapter as ZIP',
       'GET /read': '📖 Read manga images (JSON response)',
       'GET /download-multiple': '📦 Download multiple chapters as ZIP',
+      'GET /latest-chapters': '🆕 Get latest chapters from homepage',
       'GET /debug': '🔍 Get raw HTML for debugging',
       'GET /anilist': '🔍 Search AniList by title'
     },
@@ -448,9 +606,41 @@ router.get('/', (req, res) => {
       anilistSearch: '/manga/sailmg/anilist?title=sakamoto days',
       download: '/manga/sailmg/download?chapterId=sakamoto-days-186',
       read: '/manga/sailmg/read?chapterId=sakamoto-days-186',
-      downloadMultiple: '/manga/sailmg/download-multiple?chapterIds=sakamoto-days-186,sakamoto-days-187&folderName=Sakamoto'
+      downloadMultiple: '/manga/sailmg/download-multiple?chapterIds=sakamoto-days-186,sakamoto-days-187&folderName=Sakamoto',
+      latestChapters: '/manga/sailmg/latest-chapters'
     }
   });
+});
+
+// Get latest chapters from homepage
+router.get('/latest-chapters', async (req, res) => {
+  try {
+    console.log('Fetching latest chapters from homepage...');
+    const latestChapters = await scrapeLatestChapters();
+    
+    if (latestChapters.length === 0) {
+      return res.json({
+        success: true,
+        provider: 'sailmg',
+        count: 0,
+        chapters: [],
+        message: 'No chapters found on homepage. The site structure may have changed.'
+      });
+    }
+    
+    res.json({
+      success: true,
+      provider: 'sailmg',
+      count: latestChapters.length,
+      chapters: latestChapters,
+      scrapedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
 });
 
 // Get chapter list - Manual pagination with AniList support

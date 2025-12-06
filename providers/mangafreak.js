@@ -89,6 +89,104 @@ const SEARCH_MANGA_BY_TITLE = gql`
   }
 `;
 
+// Get latest manga releases
+router.get('/latest-releases', async (req, res) => {
+  try {
+    const { page = 1 } = req.query;
+    
+    const url = `https://ww2.mangafreak.me/Latest_Releases/${page}`;
+
+    const response = await axios.get(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.5',
+        'Referer': 'https://ww2.mangafreak.me/',
+        'Origin': 'https://ww2.mangafreak.me'
+      },
+      timeout: 30000
+    });
+
+    const $ = cheerio.load(response.data);
+    const releases = [];
+    
+    // Get the host from the request to build dynamic proxy URLs
+    const protocol = req.protocol;
+    const host = req.get('host');
+    const baseUrl = `${protocol}://${host}`;
+
+    $('.latest_releases_item').each((i, elem) => {
+      const $item = $(elem);
+      
+      // Extract manga title and link
+      const $titleLink = $item.find('.latest_releases_info > a');
+      const mangaTitle = $titleLink.find('strong').text().trim();
+      const mangaUrl = $titleLink.attr('href');
+      
+      // Extract series name from manga URL
+      const seriesMatch = mangaUrl?.match(/\/Manga\/([^\/]+)/);
+      const seriesName = seriesMatch ? seriesMatch[1] : '';
+      
+      // Build full cover image URL using series name and proxy it
+      const originalImageUrl = seriesName 
+        ? `https://images.mangafreak.me/manga_images/${seriesName.toLowerCase()}.jpg`
+        : '';
+      const fullImageUrl = originalImageUrl 
+        ? `${baseUrl}/manga/mangafreak/proxy?url=${encodeURIComponent(originalImageUrl)}`
+        : '';
+      
+      // Extract chapter info
+      const $chapterLink = $item.find('.latest_releases_info a[href*="Read1_"]');
+      const chapterText = $chapterLink.text().trim();
+      const chapterUrl = $chapterLink.attr('href');
+      
+      // Extract chapter number and series from chapter URL
+      const chapterMatch = chapterUrl?.match(/Read1_([^_]+(?:_[^_]+)*)_(\d+(?:\.\d+)?)/);
+      const chapterSeries = chapterMatch ? chapterMatch[1] : '';
+      const chapterNumber = chapterMatch ? chapterMatch[2] : '';
+      
+      // Extract release time
+      const releaseTime = $item.find('.latest_releases_time').text().trim();
+      
+      // Build full URLs
+      const fullMangaUrl = mangaUrl?.startsWith('http') ? mangaUrl : `https://ww2.mangafreak.me${mangaUrl}`;
+      const fullChapterUrl = chapterUrl?.startsWith('http') ? chapterUrl : `https://ww2.mangafreak.me${chapterUrl}`;
+      
+      releases.push({
+        manga: {
+          title: mangaTitle,
+          mangaId: seriesName,
+          url: fullMangaUrl,
+          coverImage: fullImageUrl
+        },
+        chapter: {
+          chapterId: chapterSeries && chapterNumber ? `${chapterSeries}/${chapterNumber}` : '',
+          chapterText: chapterText,
+          chapterNumber: chapterNumber,
+          url: fullChapterUrl
+        },
+        releaseTime: releaseTime
+      });
+    });
+
+    res.json({
+      success: true,
+      page: parseInt(page),
+      totalReleases: releases.length,
+      releases: releases
+    });
+
+  } catch (error) {
+    console.error('MangaFreak latest releases error:', error.message);
+    res.status(500).json({
+      success: false,
+      error: 'Failed to fetch latest releases',
+      details: error.message
+    });
+  }
+});
+
+ 
 // Get manga info from AniList by ID with MangaFreak chapters
 router.get('/anilist/:id', async (req, res) => {
   try {

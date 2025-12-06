@@ -14,6 +14,9 @@ const MANGAPILL_HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
 };
 
+// NEW: In-memory cache for AniList ID to MangaPill ID mapping
+const anilistToMangapillCache = new Map();
+
 // Function to get the proxy base URL dynamically
 function getProxyBaseUrl(req) {
   const protocol = req.protocol;
@@ -68,6 +71,47 @@ const SEARCH_MANGA_QUERY = gql`
   }
 `;
 
+// NEW: GraphQL query to get manga by AniList ID
+const GET_MANGA_BY_ID_QUERY = gql`
+  query ($id: Int) {
+    Media(id: $id, type: MANGA) {
+      id
+      title {
+        romaji
+        english
+        native
+      }
+      description
+      coverImage {
+        large
+        extraLarge
+      }
+      bannerImage
+      genres
+      tags {
+        name
+      }
+      averageScore
+      popularity
+      status
+      chapters
+      volumes
+      startDate {
+        year
+        month
+        day
+      }
+      endDate {
+        year
+        month
+        day
+      }
+      synonyms
+      siteUrl
+    }
+  }
+`;
+
 // Function to search AniList
 async function searchAniList(mangaTitle) {
   try {
@@ -78,6 +122,51 @@ async function searchAniList(mangaTitle) {
   } catch (error) {
     console.error('Error fetching from AniList:', error);
     return null;
+  }
+}
+
+// NEW: Function to get manga by AniList ID
+async function getAniListById(anilistId) {
+  try {
+    const data = await request(ANILIST_API, GET_MANGA_BY_ID_QUERY, { 
+      id: parseInt(anilistId)
+    });
+    return data.Media;
+  } catch (error) {
+    console.error('Error fetching from AniList by ID:', error);
+    return null;
+  }
+}
+
+// NEW: Function to search MangaPill by title
+async function searchMangaPillByTitle(title) {
+  try {
+    // Try to search MangaPill's search page
+    const searchUrl = `https://mangapill.com/search?q=${encodeURIComponent(title)}`;
+    const { data } = await axios.get(searchUrl, {
+      headers: MANGAPILL_HEADERS
+    });
+    
+    const $ = cheerio.load(data);
+    const results = [];
+    
+    // Parse search results
+    $('.grid > div a[href^="/manga/"]').each((i, el) => {
+      const href = $(el).attr('href');
+      const mangaTitle = $(el).find('.font-black').text().trim();
+      if (href && mangaTitle) {
+        results.push({
+          id: href.replace('/manga/', ''),
+          title: mangaTitle,
+          link: href
+        });
+      }
+    });
+    
+    return results;
+  } catch (error) {
+    console.error('Error searching MangaPill:', error);
+    return [];
   }
 }
 
@@ -181,10 +270,14 @@ function scrapeMangaDetails(html) {
   const chapters = [];
   $('#chapters a[href^="/chapters/"]').each((i, el) => {
     const $el = $(el);
+    const link = $el.attr('href');
+    const chapterId = link ? link.replace('/chapters/', '') : null;
+    
     chapters.push({
       title: $el.text().trim(),
-      link: $el.attr('href'),
-      fullTitle: $el.attr('title')
+      link: link,
+      fullTitle: $el.attr('title'),
+      chapterId: chapterId
     });
   });
   
@@ -395,29 +488,90 @@ router.get('/scrape-url', async (req, res) => {
   }
 });
 
+// MODIFIED: Now supports both MangaPill ID and AniList ID
 router.get('/manga-details', async (req, res) => {
   const { id } = req.query;
 
   if (!id) {
     return res.status(400).json({ 
       success: false,
-      error: 'Manga ID parameter is required', 
-      example: '/manga-details?id=9268/who-s-that-girl' 
+      error: 'ID parameter is required (can be MangaPill ID or AniList ID)', 
+      examples: {
+        mangapill: '/manga-details?id=9268/who-s-that-girl',
+        anilist: '/manga-details?id=189080'
+      }
     });
   }
 
   try {
-    const url = `https://mangapill.com/manga/${id}`;
+    let mangapillId = id;
+    let anilistData = null;
+    
+    // Check if ID is numeric (AniList ID) or contains "/" (MangaPill ID)
+    if (/^\d+$/.test(id)) {
+      // It's an AniList ID
+      console.log(`Looking up AniList ID: ${id}`);
+      
+      // Check cache first
+      if (anilistToMangapillCache.has(id)) {
+        mangapillId = anilistToMangapillCache.get(id);
+        console.log(`Found in cache: ${mangapillId}`);
+      } else {
+        // Fetch from AniList
+        anilistData = await getAniListById(id);
+        
+        if (!anilistData) {
+          return res.status(404).json({
+            success: false,
+            error: 'Manga not found on AniList'
+          });
+        }
+        
+        // Try to find on MangaPill using the title
+        const searchTitle = anilistData.title.english || anilistData.title.romaji;
+        const searchResults = await searchMangaPillByTitle(searchTitle);
+        
+        if (searchResults.length === 0) {
+          return res.status(404).json({
+            success: false,
+            error: 'Manga not found on MangaPill',
+            anilist: anilistData,
+            suggestion: 'Try searching manually on MangaPill'
+          });
+        }
+        
+        // Use the first result
+        mangapillId = searchResults[0].id;
+        
+        // Cache the mapping
+        anilistToMangapillCache.set(id, mangapillId);
+        console.log(`Cached mapping: ${id} -> ${mangapillId}`);
+      }
+    }
+
+    // Fetch MangaPill details
+    const url = `https://mangapill.com/manga/${mangapillId}`;
     const { data } = await axios.get(url, {
       headers: MANGAPILL_HEADERS
     });
 
     const mangaDetails = scrapeMangaDetails(data);
-    const anilistData = await searchAniList(mangaDetails.title);
+    
+    // If we haven't fetched AniList data yet, do it now
+    if (!anilistData) {
+      anilistData = await searchAniList(mangaDetails.title);
+    }
+    
+    // Cache the reverse mapping if we have anilist data
+    if (anilistData && anilistData.id) {
+      anilistToMangapillCache.set(anilistData.id.toString(), mangapillId);
+    }
 
     res.json({
       success: true,
       url: url,
+      mangapillId: mangapillId,
+      anilistId: anilistData?.id || null,
       mangaPill: mangaDetails,
       anilist: anilistData
     });
@@ -823,11 +977,17 @@ router.get('/trending-mangas', async (req, res) => {
     });
   }
 });
+
 router.get('/', (req, res) => {
   res.json({
     provider: 'Mangapill',
-    version: '1.0.0',
+    version: '2.0.0',
     baseUrl: 'https://mangapill.com/',
+    features: [
+      'Supports both MangaPill IDs and AniList IDs',
+      'Automatic ID mapping and caching',
+      'AniList integration for enhanced metadata'
+    ],
     endpoints: [
       {
         method: "GET",
@@ -853,9 +1013,12 @@ router.get('/', (req, res) => {
       },
       {
         method: "GET",
-        path: "/manga-details?id=MANGA_ID",
-        description: "Get manga details from MangaPill with AniList data",
-        example: "/manga-details?id=9268/who-s-that-girl"
+        path: "/manga-details?id=ID",
+        description: "Get manga details (supports both MangaPill ID and AniList ID)",
+        examples: {
+          mangapill: "/manga-details?id=9268/who-s-that-girl",
+          anilist: "/manga-details?id=189080"
+        }
       },
       {
         method: "GET",
@@ -894,7 +1057,5 @@ router.get('/', (req, res) => {
     ]
   });
 });
-
-
 
 module.exports = router;

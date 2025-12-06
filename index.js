@@ -9,6 +9,7 @@ const mangareadProvider = require('./providers/mangaread');
 const mangafreakProvider = require('./providers/mangafreak');
 const readmangaProvider = require('./providers/readmanga');
 const mangasailProvider = require('./providers/mangasail');
+const mangabuddyProvider = require('./providers/mangabuddy');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -27,13 +28,12 @@ app.get('/', (req, res) => {
       mangaread: { base: '/manga/mangaread' },
       mangafreak: { base: '/manga/mangafreak' },
       readmanga: { base: '/manga/readmanga' },
-      sailmg: { 
-        base: '/manga/sailmg',
-        
-      }
+      sailmg: { base: '/manga/sailmg' },
+      mangabuddy: { base: '/manga/mangabuddy' }
     }
   });
 });
+
 
 // mount providers
 app.use('/manga/mangahere', mangahereProvider);
@@ -43,6 +43,7 @@ app.use('/manga/mangaread', mangareadProvider);
 app.use('/manga/mangafreak', mangafreakProvider);
 app.use('/manga/readmanga', readmangaProvider);
 app.use('/manga/sailmg', mangasailProvider);
+app.use('/manga/mangabuddy', mangabuddyProvider);
 
 app.get('/health', (req, res) => {
   res.json({
@@ -55,7 +56,8 @@ app.get('/health', (req, res) => {
       'mangaread',
       'mangafreak',
       'readmanga',
-      'sailmg'
+      'sailmg',
+      'mangabuddy'
     ]
   });
 });
@@ -89,6 +91,8 @@ app.listen(PORT, () => {
   console.log('  - MangaFreak');
   console.log('  - ReadManga');
   console.log('  - SailMG (with AniList integration)');
+    console.log('  - Mangabuddy');
+
 });
 
 module.exports = app;
